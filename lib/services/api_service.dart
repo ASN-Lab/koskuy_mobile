@@ -1052,4 +1052,20 @@ class ApiService {
       _errorMessage(data, 'Gagal mengirim pesan (${response.statusCode})'),
     );
   }
+
+  static Future<Map<String, dynamic>?> getAppVersion() async {
+    try {
+      final response = await http.get(
+        Uri.parse('${ApiConfig.baseUrl}/app-version'),
+        headers: {'Accept': 'application/json'},
+      );
+      if (response.statusCode != 200) return null;
+      final data = _decode(response.body);
+      final raw = data['data'];
+      if (raw is Map) return Map<String, dynamic>.from(raw);
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
 }

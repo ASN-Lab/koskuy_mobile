@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:koskuy_mobile/screens/chat_screen.dart';
 import 'package:koskuy_mobile/screens/create_kos_screen.dart';
 import 'package:koskuy_mobile/screens/home_screen.dart';
@@ -96,9 +97,12 @@ class MainScreen extends StatefulWidget {
 }
 
 class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
+  static const int _localBuild = 2; // ponytail: naikkan saat rilis; ganti ke package_info_plus bila perlu.
+  static const String _localVersion = '1.0.1';
   late int _selectedIndex;
   String? _role;
   bool _loading = true;
+  bool _updatePrompted = false;
 
   final GlobalKey<OwnerDashboardScreenState> _ownerDashboardKey =
       GlobalKey<OwnerDashboardScreenState>();
@@ -113,6 +117,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _selectedIndex = widget.initialIndex;
     _loadRole();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkForUpdate());
   }
 
   @override
@@ -126,6 +131,44 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _loadRole();
     }
+  }
+
+  Future<void> _checkForUpdate() async {
+    if (_updatePrompted || !mounted) return;
+    final info = await ApiService.getAppVersion();
+    if (!mounted || info == null) return;
+    final remoteBuild = int.tryParse(info['build']?.toString() ?? '') ?? 0;
+    final minBuild = int.tryParse(info['min_build']?.toString() ?? '') ?? 0;
+    final remoteVersion = info['version']?.toString() ?? '';
+    final notes = info['notes']?.toString() ?? '';
+    final apkUrl = info['apk_url']?.toString() ?? '';
+    final force = info['force'] == true || _localBuild < minBuild;
+    if (remoteBuild <= _localBuild || apkUrl.isEmpty) return;
+    _updatePrompted = true;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: !force,
+      builder: (ctx) => PopScope(
+        canPop: !force,
+        child: AlertDialog(
+          title: const Text('Update tersedia'),
+          content: Text('Versi $remoteVersion tersedia.\n$notes'),
+          actions: [
+            if (!force)
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Nanti')),
+            FilledButton(
+              onPressed: () async {
+                final uri = Uri.parse(apkUrl);
+                if (await canLaunchUrl(uri)) {
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                }
+              },
+              child: const Text('Download'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _loadRole() async {
