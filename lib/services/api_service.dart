@@ -1,134 +1,504 @@
 import 'dart:convert';
+
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
+
 import '../config/api_config.dart';
 import '../models/kos.dart';
 import '../models/thrift.dart';
 import 'auth_service.dart';
 
 class ApiService {
+  // =========================================================
+  // HEADER & HELPER
+  // =========================================================
+
   static Future<Map<String, String>> _getHeaders() async {
     final token = await AuthService.getToken();
+
     return {
       'Content-Type': 'application/json',
       'Accept': 'application/json',
-      'Authorization': 'Bearer $token',
+      if (token != null && token.trim().isNotEmpty)
+        'Authorization': 'Bearer ${token.trim()}',
     };
   }
 
-  static Future<List<Kos>> getKosList({String? search, String? genderType, String? minPrice, String? maxPrice}) async {
-    final queryParams = <String, String>{};
-    if (search != null && search.isNotEmpty) queryParams['search'] = search;
-    if (genderType != null && genderType.isNotEmpty) queryParams['gender_type'] = genderType;
-    if (minPrice != null && minPrice.isNotEmpty) queryParams['min_price'] = minPrice;
-    if (maxPrice != null && maxPrice.isNotEmpty) queryParams['max_price'] = maxPrice;
+  static Future<Map<String, String>> _getMultipartHeaders() async {
+    final token = await AuthService.getToken();
 
-    final uri = Uri.parse('${ApiConfig.baseUrl}/kos').replace(queryParameters: queryParams);
-    final response = await http.get(uri, headers: await _getHeaders());
+    return {
+      'Accept': 'application/json',
+      if (token != null && token.trim().isNotEmpty)
+        'Authorization': 'Bearer ${token.trim()}',
+    };
+  }
+
+  static String _extractRole(Map<String, dynamic> payload,
+      {String fallback = 'student'}) {
+    final user = payload['user'];
+    if (user is Map && user['role'] != null) {
+      final r = user['role'].toString().trim().toLowerCase();
+      if (r.isNotEmpty) return r;
+    }
+    if (payload['role'] != null) {
+      final r = payload['role'].toString().trim().toLowerCase();
+      if (r.isNotEmpty) return r;
+    }
+    return fallback.trim().toLowerCase();
+  }
+
+  static Map<String, dynamic> _decode(String body) {
+    if (body.trim().isEmpty) {
+      return <String, dynamic>{};
+    }
+
+    try {
+      final decoded = json.decode(body);
+      if (decoded is Map<String, dynamic>) {
+        return decoded;
+      }
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+      return <String, dynamic>{'data': decoded};
+    } on FormatException {
+      throw Exception('Format respons server tidak valid');
+    }
+  }
+
+  static String _errorMessage(
+    Map<String, dynamic> data,
+    String fallback,
+  ) {
+    final message = data['message']?.toString().trim();
+    if (message != null && message.isNotEmpty) {
+      return message;
+    }
+
+    final errors = data['errors'];
+    if (errors is Map) {
+      for (final value in errors.values) {
+        if (value is List && value.isNotEmpty) {
+          return value.first.toString();
+        }
+        if (value != null && value.toString().trim().isNotEmpty) {
+          return value.toString().trim();
+        }
+      }
+    }
+
+    return fallback;
+  }
+
+  /// Ambil pesan error dari response tanpa pernah melempar error parsing.
+  static String _safeErrorMessage(http.Response response, String fallback) {
+    try {
+      return _errorMessage(_decode(response.body), fallback);
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  /// Ambil list dari response yang bisa berupa pagination atau list biasa.
+  static List _extractList(Map<String, dynamic> jsonResponse) {
+    final raw = jsonResponse['data'];
+    if (raw is Map) {
+      return raw['data'] as List? ?? [];
+    }
+    return raw as List? ?? [];
+  }
+
+  // =========================================================
+  // PROFIL USER LOGIN (/me)
+  // =========================================================
+
+  static Future<Map<String, dynamic>> getMe() async {
+    final response = await http.get(
+      Uri.parse('${ApiConfig.baseUrl}/me'),
+      headers: await _getHeaders(),
+    );
 
     if (response.statusCode == 200) {
-      final jsonResponse = json.decode(response.body);
-      final List data = jsonResponse['data']['data'];
-      return data.map((e) => Kos.fromJson(e)).toList();
-    } else {
-      throw Exception('Gagal memuat daftar kos: ${response.statusCode} - ${response.body}');
+      final jsonResponse = _decode(response.body);
+      final data = jsonResponse['data'];
+
+      final userMap = data is Map
+          ? Map<String, dynamic>.from(data)
+          : Map<String, dynamic>.from(jsonResponse);
+
+      if (userMap['role'] != null) {
+        await AuthService.saveRole(
+          userMap['role'].toString().trim().toLowerCase(),
+        );
+      }
+
+      return userMap;
     }
+
+    throw Exception('Gagal memuat profil (${response.statusCode})');
+  }
+
+  static Future<Map<String, dynamic>> updateProfile({
+    required String name,
+    String? phone,
+    String? password,
+    String? passwordConfirmation,
+  }) async {
+    final body = <String, dynamic>{
+      'name': name.trim(),
+      if (phone != null) 'phone': phone.trim(),
+      if (password != null && password.isNotEmpty) ...{
+        'password': password,
+        'password_confirmation': passwordConfirmation ?? password,
+      },
+    };
+
+    final response = await http.put(
+      Uri.parse('${ApiConfig.baseUrl}/me'),
+      headers: await _getHeaders(),
+      body: json.encode(body),
+    );
+
+    final data = _decode(response.body);
+
+    if (response.statusCode == 200 &&
+        (data['success'] == true || data['data'] != null)) {
+      final user = data['data'];
+      if (user is Map) {
+        return Map<String, dynamic>.from(user);
+      }
+      return data;
+    }
+
+    throw Exception(
+      _errorMessage(
+        data,
+        'Gagal memperbarui profil (${response.statusCode})',
+      ),
+    );
+  }
+
+  // =========================================================
+  // KOS
+  // =========================================================
+
+  static Future<List<Kos>> getKosList({
+    String? search,
+    String? genderType,
+    String? minPrice,
+    String? maxPrice,
+  }) async {
+    final queryParams = <String, String>{};
+
+    if (search != null && search.trim().isNotEmpty) {
+      queryParams['search'] = search.trim();
+    }
+
+    if (genderType != null && genderType.isNotEmpty) {
+      queryParams['gender_type'] = genderType;
+    }
+
+    if (minPrice != null && minPrice.isNotEmpty) {
+      queryParams['min_price'] = minPrice;
+    }
+
+    if (maxPrice != null && maxPrice.isNotEmpty) {
+      queryParams['max_price'] = maxPrice;
+    }
+
+    final uri = Uri.parse('${ApiConfig.baseUrl}/kos').replace(
+      queryParameters: queryParams.isEmpty ? null : queryParams,
+    );
+
+    final response = await http.get(
+      uri,
+      headers: await _getHeaders(),
+    );
+
+    if (response.statusCode == 200) {
+      final jsonResponse = _decode(response.body);
+      final data = _extractList(jsonResponse);
+
+      return data
+          .map((item) => Kos.fromJson(
+                Map<String, dynamic>.from(item as Map),
+              ))
+          .toList();
+    }
+
+    throw Exception(
+      'Gagal memuat daftar kos: ${response.statusCode}',
+    );
   }
 
   static Future<Kos> getKosDetail(int id) async {
-    final response = await http.get(Uri.parse('${ApiConfig.baseUrl}/kos/$id'), headers: await _getHeaders());
+    final response = await http.get(
+      Uri.parse('${ApiConfig.baseUrl}/kos/$id'),
+      headers: await _getHeaders(),
+    );
+
     if (response.statusCode == 200) {
-      final jsonResponse = json.decode(response.body);
-      return Kos.fromJson(jsonResponse['data']);
-    } else {
-      throw Exception('Kos tidak ditemukan: ${response.statusCode}');
+      final jsonResponse = _decode(response.body);
+      final rawData = jsonResponse['data'];
+      if (rawData is Map) {
+        return Kos.fromJson(Map<String, dynamic>.from(rawData));
+      }
+      return Kos.fromJson(jsonResponse);
     }
+
+    throw Exception('Kos tidak ditemukan: ${response.statusCode}');
   }
 
-  static Future<List<ThriftProduct>> getThriftList({String? search, String? categoryId}) async {
-    final queryParams = <String, String>{};
-    if (search != null && search.isNotEmpty) queryParams['search'] = search;
-    if (categoryId != null && categoryId.isNotEmpty) queryParams['category_id'] = categoryId;
+  static Future<Kos> createKos({
+    required String title,
+    required String description,
+    required int pricePerMonth,
+    required String genderType,
+    required String address,
+    double? latitude,
+    double? longitude,
+    int? totalRooms,
+    bool isAvailable = true,
+    List<XFile> images = const [],
+  }) async {
+    final uri = Uri.parse('${ApiConfig.baseUrl}/kos');
+    final request = http.MultipartRequest('POST', uri);
+    request.headers.addAll(await _getMultipartHeaders());
 
-    final uri = Uri.parse('${ApiConfig.baseUrl}/thrift').replace(queryParameters: queryParams);
-    final response = await http.get(uri, headers: await _getHeaders());
+    request.fields['title'] = title.trim();
+    request.fields['description'] = description.trim();
+    request.fields['price_per_month'] = pricePerMonth.toString();
+    request.fields['gender_type'] = genderType.trim().toLowerCase();
+    request.fields['address'] = address.trim();
+    request.fields['is_available'] = isAvailable ? '1' : '0';
+    if (totalRooms != null && totalRooms > 0) {
+      request.fields['total_rooms'] = totalRooms.toString();
+    }
+    if (latitude != null) {
+      request.fields['latitude'] = latitude.toString();
+    }
+    if (longitude != null) {
+      request.fields['longitude'] = longitude.toString();
+    }
+
+    for (final img in images) {
+      final bytes = await img.readAsBytes();
+      final filename = img.name.isNotEmpty ? img.name : 'kos_image.jpg';
+      request.files.add(
+        http.MultipartFile.fromBytes(
+          'images[]',
+          bytes,
+          filename: filename,
+        ),
+      );
+    }
+
+    final streamed = await request.send();
+    final response = await http.Response.fromStream(streamed);
+    final data = _decode(response.body);
+
+    if (response.statusCode == 201 || response.statusCode == 200) {
+      final rawKos = data['data'];
+      if (rawKos is Map) {
+        return Kos.fromJson(Map<String, dynamic>.from(rawKos));
+      }
+      return Kos.fromJson(data);
+    }
+
+    throw Exception(
+      _errorMessage(
+        data,
+        'Gagal mendaftarkan kos (${response.statusCode})',
+      ),
+    );
+  }
+
+  // =========================================================
+  // THRIFT
+  // =========================================================
+
+  static Future<List<ThriftProduct>> getThriftList({
+    String? search,
+    String? categoryId,
+  }) async {
+    final queryParams = <String, String>{};
+
+    if (search != null && search.isNotEmpty) {
+      queryParams['search'] = search;
+    }
+
+    if (categoryId != null && categoryId.isNotEmpty) {
+      queryParams['category_id'] = categoryId;
+    }
+
+    final uri = Uri.parse('${ApiConfig.baseUrl}/thrift').replace(
+      queryParameters: queryParams.isEmpty ? null : queryParams,
+    );
+
+    final response = await http.get(
+      uri,
+      headers: await _getHeaders(),
+    );
 
     if (response.statusCode == 200) {
-      final jsonResponse = json.decode(response.body);
-      final List data = jsonResponse['data']['data'];
-      return data.map((e) => ThriftProduct.fromJson(e)).toList();
-    } else {
-      throw Exception('Gagal memuat produk thrift: ${response.statusCode}');
+      final jsonResponse = _decode(response.body);
+      final data = _extractList(jsonResponse);
+
+      return data
+          .map((item) => ThriftProduct.fromJson(
+                Map<String, dynamic>.from(item as Map),
+              ))
+          .toList();
     }
+
+    throw Exception('Gagal memuat produk thrift: ${response.statusCode}');
   }
 
   static Future<ThriftProduct> getThriftDetail(int id) async {
-    final response = await http.get(Uri.parse('${ApiConfig.baseUrl}/thrift/$id'), headers: await _getHeaders());
-    if (response.statusCode == 200) {
-      final jsonResponse = json.decode(response.body);
-      return ThriftProduct.fromJson(jsonResponse['data']);
-    } else {
-      throw Exception('Produk tidak ditemukan: ${response.statusCode}');
-    }
-  }
-
-  static Future<List<Category>> getCategories() async {
-    final response = await http.get(Uri.parse('${ApiConfig.baseUrl}/categories'), headers: await _getHeaders());
-    if (response.statusCode == 200) {
-      final jsonResponse = json.decode(response.body);
-      final List data = jsonResponse['data'];
-      return data.map((e) => Category.fromJson(e)).toList();
-    } else {
-      throw Exception('Gagal memuat kategori: ${response.statusCode}');
-    }
-  }
-
-  static Future<Map<String, dynamic>> login(String email, String password) async {
-    final response = await http.post(
-      Uri.parse('${ApiConfig.baseUrl}/login'),
-      headers: {'Content-Type': 'application/json'},
-      body: json.encode({'email': email, 'password': password}),
+    final response = await http.get(
+      Uri.parse('${ApiConfig.baseUrl}/thrift/$id'),
+      headers: await _getHeaders(),
     );
 
-    final data = json.decode(response.body);
-    if (response.statusCode == 200 && data['success'] == true) {
-      await AuthService.saveToken(data['data']['token']);
-      await AuthService.saveRole(data['data']['user']['role'] ?? 'student');
-      return data['data'];
-    } else {
-      throw Exception(data['message'] ?? 'Login gagal');
+    if (response.statusCode == 200) {
+      final jsonResponse = _decode(response.body);
+      final rawData = jsonResponse['data'];
+      if (rawData is Map) {
+        return ThriftProduct.fromJson(Map<String, dynamic>.from(rawData));
+      }
+      return ThriftProduct.fromJson(jsonResponse);
     }
+
+    throw Exception('Produk tidak ditemukan: ${response.statusCode}');
   }
 
-  static Future<Map<String, dynamic>> register(String name, String email, String password, String? phone) async {
+  // =========================================================
+  // CATEGORIES
+  // =========================================================
+
+  static Future<List<Category>> getCategories() async {
+    final response = await http.get(
+      Uri.parse('${ApiConfig.baseUrl}/categories'),
+      headers: await _getHeaders(),
+    );
+
+    if (response.statusCode == 200) {
+      final jsonResponse = _decode(response.body);
+      final List data = jsonResponse['data'] as List? ?? [];
+
+      return data
+          .map((item) => Category.fromJson(
+                Map<String, dynamic>.from(item as Map),
+              ))
+          .toList();
+    }
+
+    throw Exception('Gagal memuat kategori: ${response.statusCode}');
+  }
+
+  // =========================================================
+  // LOGIN
+  // =========================================================
+
+  static Future<Map<String, dynamic>> login(
+    String email,
+    String password,
+  ) async {
+    final response = await http.post(
+      Uri.parse('${ApiConfig.baseUrl}/login'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      },
+      body: json.encode({
+        'email': email,
+        'password': password,
+      }),
+    );
+
+    final data = _decode(response.body);
+
+    if (response.statusCode == 200 &&
+        (data['success'] == true || data['data'] != null)) {
+      final payload = data['data'];
+      final mapPayload = payload is Map
+          ? Map<String, dynamic>.from(payload)
+          : Map<String, dynamic>.from(data);
+
+      if (mapPayload['token'] != null) {
+        await AuthService.saveToken(mapPayload['token'].toString());
+      }
+
+      final role = _extractRole(mapPayload, fallback: 'student');
+      await AuthService.saveRole(role);
+      return mapPayload;
+    }
+
+    throw Exception(_errorMessage(data, 'Login gagal'));
+  }
+
+  // =========================================================
+  // REGISTER
+  // =========================================================
+
+  static Future<Map<String, dynamic>> register(
+    String name,
+    String email,
+    String password,
+    String? phone, {
+    String role = 'student',
+  }) async {
     final response = await http.post(
       Uri.parse('${ApiConfig.baseUrl}/register'),
-      headers: {'Content-Type': 'application/json'},
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      },
       body: json.encode({
         'name': name,
         'email': email,
         'password': password,
+        'password_confirmation': password,
         'phone': phone,
+        'role': role,
+        'terms': true,
       }),
     );
 
-    final data = json.decode(response.body);
-    if (response.statusCode == 201 && data['success'] == true) {
-      await AuthService.saveToken(data['data']['token']);
-      return data['data'];
-    } else {
-      throw Exception(data['message'] ?? 'Registrasi gagal');
+    final data = _decode(response.body);
+
+    if ((response.statusCode == 201 || response.statusCode == 200) &&
+        (data['success'] == true || data['data'] != null)) {
+      final payload = data['data'];
+      final mapPayload = payload is Map
+          ? Map<String, dynamic>.from(payload)
+          : Map<String, dynamic>.from(data);
+
+      if (mapPayload['token'] != null) {
+        await AuthService.saveToken(mapPayload['token'].toString());
+      }
+
+      final savedRole = _extractRole(mapPayload, fallback: role);
+      await AuthService.saveRole(savedRole);
+      return mapPayload;
     }
+
+    throw Exception(_errorMessage(data, 'Registrasi gagal'));
   }
 
-  static Future<void> bookKos(int kosId, String bookingDate, String? notes) async {
-    final token = await AuthService.getToken();
+  // =========================================================
+  // BOOKING KOS
+  // =========================================================
+
+  static Future<void> bookKos(
+    int kosId,
+    String bookingDate,
+    String? notes,
+  ) async {
     final response = await http.post(
       Uri.parse('${ApiConfig.baseUrl}/bookings'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-        'Authorization': 'Bearer $token',
-      },
+      headers: await _getHeaders(),
       body: json.encode({
         'kos_id': kosId,
         'booking_date': bookingDate,
@@ -136,67 +506,539 @@ class ApiService {
       }),
     );
 
-    final data = json.decode(response.body);
-    if (response.statusCode != 201) {
-      throw Exception(data['message'] ?? 'Gagal melakukan booking');
+    if (response.statusCode == 200 || response.statusCode == 201) {
+      return;
     }
+
+    final data = _decode(response.body);
+    throw Exception(_errorMessage(data, 'Gagal melakukan booking'));
   }
 
+  // =========================================================
+  // RIWAYAT BOOKING
+  // =========================================================
+
   static Future<List<dynamic>> getMyBookings() async {
-    final token = await AuthService.getToken();
     final response = await http.get(
       Uri.parse('${ApiConfig.baseUrl}/my-bookings'),
-      headers: {
-        'Accept': 'application/json',
-        'Authorization': 'Bearer $token',
-      },
+      headers: await _getHeaders(),
     );
+
     if (response.statusCode == 200) {
-      return json.decode(response.body)['data'];
+      final data = _decode(response.body);
+      return data['data'] as List? ?? [];
     }
+
     throw Exception('Gagal memuat riwayat booking');
   }
 
+  // =========================================================
+  // BATALKAN BOOKING
+  // =========================================================
+
   static Future<void> cancelBooking(int id) async {
-    final token = await AuthService.getToken();
     final response = await http.post(
       Uri.parse('${ApiConfig.baseUrl}/bookings/$id/cancel'),
-      headers: {
-        'Accept': 'application/json',
-        'Authorization': 'Bearer $token',
-      },
+      headers: await _getHeaders(),
     );
-    if (response.statusCode != 200) {
-      throw Exception('Gagal membatalkan booking');
+
+    if (response.statusCode == 200) {
+      return;
     }
+
+    throw Exception(
+      _safeErrorMessage(response, 'Gagal membatalkan booking'),
+    );
   }
+
+  // =========================================================
+  // BELI PRODUK THRIFT
+  // =========================================================
 
   static Future<void> buyThrift(int id) async {
-    final token = await AuthService.getToken();
     final response = await http.post(
       Uri.parse('${ApiConfig.baseUrl}/thrift/$id/purchase'),
-      headers: {
-        'Accept': 'application/json',
-        'Authorization': 'Bearer $token',
-      },
+      headers: await _getHeaders(),
     );
-    if (response.statusCode != 200) {
-      throw Exception('Gagal membeli barang');
+
+    if (response.statusCode == 200 || response.statusCode == 201) {
+      return;
     }
+
+    final data = _decode(response.body);
+    throw Exception(
+      _errorMessage(
+        data,
+        'Gagal membeli barang (${response.statusCode})',
+      ),
+    );
   }
 
+  // =========================================================
+  // RIWAYAT PEMBELIAN THRIFT
+  // =========================================================
+
   static Future<List<dynamic>> getMyPurchases() async {
-    final token = await AuthService.getToken();
     final response = await http.get(
       Uri.parse('${ApiConfig.baseUrl}/my-purchases'),
-      headers: {
-        'Accept': 'application/json',
-        'Authorization': 'Bearer $token',
-      },
+      headers: await _getHeaders(),
     );
+
     if (response.statusCode == 200) {
-      return json.decode(response.body)['data'];
+      final data = _decode(response.body);
+      return data['data'] as List? ?? [];
     }
+
     throw Exception('Gagal memuat riwayat pembelian');
+  }
+
+  // =========================================================
+  // BATALKAN PEMBELIAN THRIFT
+  // =========================================================
+
+  static Future<void> cancelPurchase(int productId) async {
+    final response = await http.post(
+      Uri.parse('${ApiConfig.baseUrl}/thrift/$productId/cancel-purchase'),
+      headers: await _getHeaders(),
+    );
+
+    if (response.statusCode == 200) {
+      return;
+    }
+
+    throw Exception(
+      _safeErrorMessage(
+        response,
+        'Gagal membatalkan pembelian (${response.statusCode})',
+      ),
+    );
+  }
+
+  // =========================================================
+  // ULASAN & RATING PRODUK THRIFT
+  // =========================================================
+
+  static Future<Map<String, dynamic>> getThriftReviews(int productId) async {
+    final response = await http.get(
+      Uri.parse('${ApiConfig.baseUrl}/thrift/$productId/reviews'),
+      headers: await _getHeaders(),
+    );
+
+    if (response.statusCode == 200) {
+      final jsonResponse = _decode(response.body);
+      final data = jsonResponse['data'];
+      if (data is Map) {
+        return Map<String, dynamic>.from(data);
+      }
+      return {
+        'average_rating': 0.0,
+        'total_reviews': 0,
+        'reviews': [],
+      };
+    }
+
+    throw Exception('Gagal memuat ulasan (${response.statusCode})');
+  }
+
+  static Future<void> submitThriftReview({
+    required int productId,
+    required int rating,
+    String? comment,
+  }) async {
+    final response = await http.post(
+      Uri.parse('${ApiConfig.baseUrl}/thrift/$productId/reviews'),
+      headers: await _getHeaders(),
+      body: json.encode({
+        'rating': rating,
+        'comment': comment?.trim(),
+      }),
+    );
+
+    if (response.statusCode == 200 || response.statusCode == 201) {
+      return;
+    }
+
+    final data = _decode(response.body);
+    throw Exception(
+      _errorMessage(
+        data,
+        'Gagal mengirim ulasan (${response.statusCode})',
+      ),
+    );
+  }
+
+  // =========================================================
+  // OWNER: BOOKING MASUK
+  // =========================================================
+
+  static Future<List<Map<String, dynamic>>> getOwnerBookings() async {
+    final response = await http.get(
+      Uri.parse('${ApiConfig.baseUrl}/owner/bookings'),
+      headers: await _getHeaders(),
+    );
+
+    if (response.statusCode == 200) {
+      final jsonResponse = _decode(response.body);
+      final list = _extractList(jsonResponse);
+
+      return list
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+    }
+
+    throw Exception(
+      'Gagal memuat booking masuk (${response.statusCode})',
+    );
+  }
+
+  static Future<void> updateBookingStatus({
+    required int bookingId,
+    required String status,
+  }) async {
+    final response = await http.patch(
+      Uri.parse('${ApiConfig.baseUrl}/bookings/$bookingId/status'),
+      headers: await _getHeaders(),
+      body: json.encode({'status': status}),
+    );
+
+    if (response.statusCode == 200) return;
+
+    final data = _decode(response.body);
+    throw Exception(
+      _errorMessage(
+        data,
+        'Gagal memperbarui status booking (${response.statusCode})',
+      ),
+    );
+  }
+
+  // =========================================================
+  // OWNER: UPDATE & DELETE KOS
+  // =========================================================
+
+  static Future<Kos> updateKos({
+    required int id,
+    required String title,
+    required String description,
+    required int pricePerMonth,
+    required String genderType,
+    required String address,
+    required bool isAvailable,
+    double? latitude,
+    double? longitude,
+    List<XFile> images = const [],
+  }) async {
+    if (images.isEmpty) {
+      final response = await http.put(
+        Uri.parse('${ApiConfig.baseUrl}/kos/$id'),
+        headers: await _getHeaders(),
+        body: json.encode({
+          'title': title.trim(),
+          'description': description.trim(),
+          'price_per_month': pricePerMonth,
+          'gender_type': genderType.trim().toLowerCase(),
+          'address': address.trim(),
+          'is_available': isAvailable,
+          if (latitude != null) 'latitude': latitude,
+          if (longitude != null) 'longitude': longitude,
+        }),
+      );
+
+      final data = _decode(response.body);
+      if (response.statusCode == 200) {
+        final rawKos = data['data'];
+        if (rawKos is Map) {
+          return Kos.fromJson(Map<String, dynamic>.from(rawKos));
+        }
+        return Kos.fromJson(data);
+      }
+
+      throw Exception(
+        _errorMessage(data, 'Gagal memperbarui kos (${response.statusCode})'),
+      );
+    }
+
+    final uri = Uri.parse('${ApiConfig.baseUrl}/kos/$id');
+    final request = http.MultipartRequest('POST', uri);
+    request.headers.addAll(await _getMultipartHeaders());
+
+    request.fields['_method'] = 'PUT';
+    request.fields['title'] = title.trim();
+    request.fields['description'] = description.trim();
+    request.fields['price_per_month'] = pricePerMonth.toString();
+    request.fields['gender_type'] = genderType.trim().toLowerCase();
+    request.fields['address'] = address.trim();
+    request.fields['is_available'] = isAvailable ? '1' : '0';
+    if (latitude != null) {
+      request.fields['latitude'] = latitude.toString();
+    }
+    if (longitude != null) {
+      request.fields['longitude'] = longitude.toString();
+    }
+
+    for (final img in images) {
+      final bytes = await img.readAsBytes();
+      final filename = img.name.isNotEmpty ? img.name : 'kos_image.jpg';
+      request.files.add(
+        http.MultipartFile.fromBytes(
+          'images[]',
+          bytes,
+          filename: filename,
+        ),
+      );
+    }
+
+    final streamed = await request.send();
+    final response = await http.Response.fromStream(streamed);
+    final data = _decode(response.body);
+
+    if (response.statusCode == 200) {
+      final rawKos = data['data'];
+      if (rawKos is Map) {
+        return Kos.fromJson(Map<String, dynamic>.from(rawKos));
+      }
+      return Kos.fromJson(data);
+    }
+
+    throw Exception(
+      _errorMessage(data, 'Gagal memperbarui kos (${response.statusCode})'),
+    );
+  }
+
+  static Future<void> deleteKos(int id) async {
+    final response = await http.delete(
+      Uri.parse('${ApiConfig.baseUrl}/kos/$id'),
+      headers: await _getHeaders(),
+    );
+
+    if (response.statusCode == 200) return;
+
+    final data = _decode(response.body);
+    throw Exception(
+      _errorMessage(data, 'Gagal menghapus kos (${response.statusCode})'),
+    );
+  }
+
+  // =========================================================
+  // OWNER: MONITORING KOS (KAMAR & FASILITAS)
+  // =========================================================
+
+  static Future<Map<String, dynamic>> getKosMonitoring(int kosId) async {
+    final response = await http.get(
+      Uri.parse('${ApiConfig.baseUrl}/owner/kos/$kosId/monitoring'),
+      headers: await _getHeaders(),
+    );
+
+    if (response.statusCode == 200) {
+      final jsonResponse = _decode(response.body);
+      final data = jsonResponse['data'];
+      if (data is Map) {
+        return Map<String, dynamic>.from(data);
+      }
+      return jsonResponse;
+    }
+
+    throw Exception('Gagal memuat data monitoring (${response.statusCode})');
+  }
+
+  static Future<void> createKosRoom({
+    required int kosId,
+    required String roomName,
+    String? tenantName,
+    bool isOccupied = false,
+  }) async {
+    final body = <String, dynamic>{
+      'room_name': roomName.trim(),
+      if (tenantName != null && tenantName.trim().isNotEmpty)
+        'tenant_name': tenantName.trim(),
+      'is_occupied': isOccupied ? 1 : 0,
+    };
+
+    final response = await http.post(
+      Uri.parse('${ApiConfig.baseUrl}/owner/kos/$kosId/rooms'),
+      headers: await _getHeaders(),
+      body: json.encode(body),
+    );
+
+    if (response.statusCode == 201 || response.statusCode == 200) return;
+
+    final data = _decode(response.body);
+    throw Exception(
+      _errorMessage(data, 'Gagal menambah kamar (${response.statusCode})'),
+    );
+  }
+
+  static Future<void> updateKosRoom({
+    required int kosId,
+    required int roomId,
+    required String roomName,
+    String? tenantName,
+    required bool isOccupied,
+  }) async {
+    final body = <String, dynamic>{
+      'room_name': roomName.trim(),
+      'tenant_name': (tenantName != null && tenantName.trim().isNotEmpty)
+          ? tenantName.trim()
+          : null,
+      'is_occupied': isOccupied ? 1 : 0,
+    };
+
+    final response = await http.patch(
+      Uri.parse('${ApiConfig.baseUrl}/owner/kos/$kosId/rooms/$roomId'),
+      headers: await _getHeaders(),
+      body: json.encode(body),
+    );
+
+    if (response.statusCode == 200) return;
+
+    final data = _decode(response.body);
+    throw Exception(
+      _errorMessage(data, 'Gagal memperbarui kamar (${response.statusCode})'),
+    );
+  }
+
+  static Future<void> deleteKosRoom({
+    required int kosId,
+    required int roomId,
+  }) async {
+    final response = await http.delete(
+      Uri.parse('${ApiConfig.baseUrl}/owner/kos/$kosId/rooms/$roomId'),
+      headers: await _getHeaders(),
+    );
+
+    if (response.statusCode == 200) return;
+
+    final data = _decode(response.body);
+    throw Exception(
+      _errorMessage(data, 'Gagal menghapus kamar (${response.statusCode})'),
+    );
+  }
+
+  static Future<void> updateKosFacilityCondition({
+    required int kosId,
+    required int facilityId,
+    required String conditionStatus,
+    String? notes,
+  }) async {
+    final response = await http.patch(
+      Uri.parse(
+        '${ApiConfig.baseUrl}/owner/kos/$kosId/facilities/$facilityId',
+      ),
+      headers: await _getHeaders(),
+      body: json.encode({
+        'condition_status': conditionStatus,
+        'notes': (notes != null && notes.trim().isNotEmpty)
+            ? notes.trim()
+            : null,
+      }),
+    );
+
+    if (response.statusCode == 200) return;
+
+    final data = _decode(response.body);
+    throw Exception(
+      _errorMessage(
+        data,
+        'Gagal memperbarui kondisi fasilitas (${response.statusCode})',
+      ),
+    );
+  }
+
+  // =========================================================
+  // CHAT & CONVERSATIONS
+  // =========================================================
+
+  static Future<List<Map<String, dynamic>>> getConversations() async {
+    final response = await http.get(
+      Uri.parse('${ApiConfig.baseUrl}/conversations'),
+      headers: await _getHeaders(),
+    );
+
+    if (response.statusCode == 200) {
+      final decoded = json.decode(response.body);
+      final List rawList = decoded is List
+          ? decoded
+          : (decoded is Map ? (decoded['data'] as List? ?? []) : []);
+      return rawList
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    }
+
+    throw Exception('Gagal memuat daftar chat (${response.statusCode})');
+  }
+
+  static Future<Map<String, dynamic>> startConversation({
+    required String listingType, // 'kos' atau 'thrift'
+    required int listingId,
+    required int ownerId,
+    int? studentId,
+  }) async {
+    final response = await http.post(
+      Uri.parse('${ApiConfig.baseUrl}/conversations'),
+      headers: await _getHeaders(),
+      body: json.encode({
+        'listing_type': listingType,
+        'listing_id': listingId,
+        'owner_id': ownerId,
+        if (studentId != null) 'student_id': studentId,
+      }),
+    );
+
+    final data = _decode(response.body);
+    if (response.statusCode == 200 || response.statusCode == 201) {
+      final raw = data['data'];
+      if (raw is Map) return Map<String, dynamic>.from(raw);
+      return data;
+    }
+
+    throw Exception(
+      _errorMessage(data, 'Gagal membuka obrolan (${response.statusCode})'),
+    );
+  }
+
+  static Future<List<Map<String, dynamic>>> getConversationMessages(
+    int conversationId,
+  ) async {
+    final response = await http.get(
+      Uri.parse('${ApiConfig.baseUrl}/conversations/$conversationId/messages'),
+      headers: await _getHeaders(),
+    );
+
+    if (response.statusCode == 200) {
+      final decoded = json.decode(response.body);
+      final List rawList = decoded is List
+          ? decoded
+          : (decoded is Map ? (decoded['data'] as List? ?? []) : []);
+      return rawList
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    }
+
+    throw Exception('Gagal memuat pesan (${response.statusCode})');
+  }
+
+  static Future<Map<String, dynamic>> sendConversationMessage({
+    required int conversationId,
+    required String body,
+  }) async {
+    final response = await http.post(
+      Uri.parse('${ApiConfig.baseUrl}/conversations/$conversationId/messages'),
+      headers: await _getHeaders(),
+      body: json.encode({'body': body.trim()}),
+    );
+
+    final data = _decode(response.body);
+    if (response.statusCode == 200 || response.statusCode == 201) {
+      final raw = data['data'];
+      if (raw is Map) return Map<String, dynamic>.from(raw);
+      return data;
+    }
+
+    throw Exception(
+      _errorMessage(data, 'Gagal mengirim pesan (${response.statusCode})'),
+    );
   }
 }

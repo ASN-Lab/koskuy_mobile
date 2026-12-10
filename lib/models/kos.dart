@@ -1,3 +1,4 @@
+
 class Kos {
   final int id;
   final String title;
@@ -12,7 +13,7 @@ class Kos {
   final List<KosImage> images;
   final List<KosFacility> facilities;
 
-  Kos({
+  const Kos({
     required this.id,
     required this.title,
     required this.description,
@@ -29,19 +30,70 @@ class Kos {
 
   factory Kos.fromJson(Map<String, dynamic> json) {
     return Kos(
-      id: json['id'],
-      title: json['title'] ?? '',
-      description: json['description'] ?? '',
-      pricePerMonth: json['price_per_month'] ?? 0,
-      genderType: json['gender_type'] ?? '',
-      latitude: json['latitude'] != null ? double.tryParse(json['latitude'].toString()) : null,
-      longitude: json['longitude'] != null ? double.tryParse(json['longitude'].toString()) : null,
-      address: json['address'] ?? '',
-      isAvailable: json['is_available'] ?? true,
-      owner: json['owner'] != null ? Owner.fromJson(json['owner']) : null,
-      images: (json['images'] as List?)?.map((e) => KosImage.fromJson(e)).toList() ?? [],
-      facilities: (json['facilities'] as List?)?.map((e) => KosFacility.fromJson(e)).toList() ?? [],
+      id: _toInt(json['id']),
+      title: json['title']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      pricePerMonth: _toInt(json['price_per_month']),
+      genderType: json['gender_type']?.toString() ?? '',
+      latitude: _toDouble(json['latitude']),
+      longitude: _toDouble(json['longitude']),
+      address: json['address']?.toString() ?? '',
+      isAvailable: _toBool(json['is_available'], true),
+
+      owner: json['owner'] is Map
+          ? Owner.fromJson(
+              Map<String, dynamic>.from(json['owner']),
+            )
+          : null,
+
+      images: json['images'] is List
+          ? (json['images'] as List)
+              .whereType<Map>()
+              .map(
+                (e) => KosImage.fromJson(
+                  Map<String, dynamic>.from(e),
+                ),
+              )
+              .toList()
+          : [],
+
+      facilities: json['facilities'] is List
+          ? (json['facilities'] as List)
+              .whereType<Map>()
+              .map(
+                (e) => KosFacility.fromJson(
+                  Map<String, dynamic>.from(e),
+                ),
+              )
+              .toList()
+          : [],
     );
+  }
+
+  static int _toInt(dynamic value) {
+    if (value == null) return 0;
+    if (value is int) return value;
+    if (value is double) return value.toInt();
+    return int.tryParse(value.toString()) ?? 0;
+  }
+
+  static double? _toDouble(dynamic value) {
+    if (value == null) return null;
+    if (value is num) return value.toDouble();
+    return double.tryParse(value.toString());
+  }
+
+  static bool _toBool(dynamic value, bool defaultValue) {
+    if (value == null) return defaultValue;
+    if (value is bool) return value;
+    if (value is num) return value != 0;
+
+    final text = value.toString().toLowerCase();
+
+    if (text == '1' || text == 'true') return true;
+    if (text == '0' || text == 'false') return false;
+
+    return defaultValue;
   }
 }
 
@@ -51,14 +103,21 @@ class Owner {
   final String email;
   final String? phone;
 
-  Owner({required this.id, required this.name, required this.email, this.phone});
+  const Owner({
+    required this.id,
+    required this.name,
+    required this.email,
+    this.phone,
+  });
 
   factory Owner.fromJson(Map<String, dynamic> json) {
     return Owner(
-      id: json['id'],
-      name: json['name'] ?? '',
-      email: json['email'] ?? '',
-      phone: json['phone'],
+      id: json['id'] is int
+          ? json['id']
+          : int.tryParse('${json['id']}') ?? 0,
+      name: json['name']?.toString() ?? '',
+      email: json['email']?.toString() ?? '',
+      phone: json['phone']?.toString(),
     );
   }
 }
@@ -68,13 +127,19 @@ class KosImage {
   final String imagePath;
   final String? url;
 
-  KosImage({required this.id, required this.imagePath, this.url});
+  const KosImage({
+    required this.id,
+    required this.imagePath,
+    this.url,
+  });
 
   factory KosImage.fromJson(Map<String, dynamic> json) {
     return KosImage(
-      id: json['id'],
-      imagePath: json['image_path'] ?? '',
-      url: json['url'],
+      id: json['id'] is int
+          ? json['id']
+          : int.tryParse('${json['id']}') ?? 0,
+      imagePath: json['image_path']?.toString() ?? '',
+      url: json['url']?.toString(),
     );
   }
 }
@@ -83,12 +148,17 @@ class KosFacility {
   final int id;
   final String facilityName;
 
-  KosFacility({required this.id, required this.facilityName});
+  const KosFacility({
+    required this.id,
+    required this.facilityName,
+  });
 
   factory KosFacility.fromJson(Map<String, dynamic> json) {
     return KosFacility(
-      id: json['id'],
-      facilityName: json['facility_name'] ?? '',
+      id: json['id'] is int
+          ? json['id']
+          : int.tryParse('${json['id']}') ?? 0,
+      facilityName: json['facility_name']?.toString() ?? '',
     );
   }
 }
