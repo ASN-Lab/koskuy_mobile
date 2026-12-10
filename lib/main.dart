@@ -95,7 +95,7 @@ class MainScreen extends StatefulWidget {
   State<MainScreen> createState() => _MainScreenState();
 }
 
-class _MainScreenState extends State<MainScreen> {
+class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   late int _selectedIndex;
   String? _role;
   bool _loading = true;
@@ -110,24 +110,38 @@ class _MainScreenState extends State<MainScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _selectedIndex = widget.initialIndex;
     _loadRole();
   }
 
-  Future<void> _loadRole() async {
-    var role = await AuthService.getRole();
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
 
-    if (role == null ||
-        role.trim().isEmpty ||
-        role.trim().toLowerCase() == 'student') {
-      try {
-        final me = await ApiService.getMe();
-        final serverRole = me['role']?.toString().trim().toLowerCase();
-        if (serverRole != null && serverRole.isNotEmpty) {
-          role = serverRole;
-          await AuthService.saveRole(serverRole);
-        }
-      } catch (_) {}
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _loadRole();
+    }
+  }
+
+  Future<void> _loadRole() async {
+    // Selalu ambil role otoritatif dari server agar perubahan role oleh admin
+    // langsung terdeteksi saat aplikasi dibuka. Cache lokal hanya fallback.
+    String? role = await AuthService.getRole();
+
+    try {
+      final me = await ApiService.getMe();
+      final serverRole = me['role']?.toString().trim().toLowerCase();
+      if (serverRole != null && serverRole.isNotEmpty) {
+        role = serverRole;
+        await AuthService.saveRole(serverRole);
+      }
+    } catch (_) {
+      // Offline / token invalid: pakai role cache.
     }
 
     if (!mounted) return;
