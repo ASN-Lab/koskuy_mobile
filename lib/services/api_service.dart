@@ -261,6 +261,7 @@ class ApiService {
     int? totalRooms,
     bool isAvailable = true,
     List<XFile> images = const [],
+    List<String> facilities = const [],
   }) async {
     final uri = Uri.parse('${ApiConfig.baseUrl}/kos');
     final request = http.MultipartRequest('POST', uri);
@@ -280,6 +281,10 @@ class ApiService {
     }
     if (longitude != null) {
       request.fields['longitude'] = longitude.toString();
+    }
+    for (var i = 0; i < facilities.length; i++) {
+      final f = facilities[i].trim();
+      if (f.isNotEmpty) request.fields['facilities[$i]'] = f;
     }
 
     for (final img in images) {
@@ -448,6 +453,9 @@ class ApiService {
     String password,
     String? phone, {
     String role = 'student',
+    String? bankName,
+    String? bankNumber,
+    String? bankHolder,
   }) async {
     final response = await http.post(
       Uri.parse('${ApiConfig.baseUrl}/register'),
@@ -462,6 +470,9 @@ class ApiService {
         'password_confirmation': password,
         'phone': phone,
         'role': role,
+        'bank_name': bankName,
+        'bank_number': bankNumber,
+        'bank_holder': bankHolder,
         'terms': true,
       }),
     );

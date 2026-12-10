@@ -112,10 +112,8 @@ class _CreateKosScreenState extends State<CreateKosScreen> {
   }
 
   String _composeDescription() {
-    final base = _descriptionController.text.trim();
-    if (_selectedFacilities.isEmpty) return base;
-    final facilityLine = 'Fasilitas: ${_selectedFacilities.join(', ')}';
-    return '$base\n\n$facilityLine';
+    // ponytail: facilities dikirim sebagai field terpisah, bukan disisipkan ke deskripsi.
+    return _descriptionController.text.trim();
   }
 
   Future<void> _submit() async {
@@ -148,6 +146,7 @@ class _CreateKosScreenState extends State<CreateKosScreen> {
         totalRooms: totalRooms,
         isAvailable: _isAvailable,
         images: _pickedImages.map((e) => e.file).toList(),
+        facilities: _selectedFacilities.toList(),
       );
 
       if (!mounted) return;

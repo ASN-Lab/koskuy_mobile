@@ -15,6 +15,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final _nameController = TextEditingController();
   final _emailController = TextEditingController();
   final _phoneController = TextEditingController();
+  final _bankNameController = TextEditingController();
+  final _bankNumberController = TextEditingController();
+  final _bankHolderController = TextEditingController();
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
 
@@ -55,6 +58,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
         _passwordController.text,
         _phoneController.text.trim(),
         role: _selectedRole,
+        bankName: _bankNameController.text.trim(),
+        bankNumber: _bankNumberController.text.trim(),
+        bankHolder: _bankHolderController.text.trim(),
       );
 
       if (mounted) {
@@ -80,6 +86,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _nameController.dispose();
     _emailController.dispose();
     _phoneController.dispose();
+    _bankNameController.dispose();
+    _bankNumberController.dispose();
+    _bankHolderController.dispose();
     _passwordController.dispose();
     _confirmPasswordController.dispose();
     super.dispose();
@@ -381,6 +390,40 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               ? 'Nomor WhatsApp wajib diisi'
                               : null,
                     ),
+
+                    if (_selectedRole != 'student') ...[
+                      const SizedBox(height: 19),
+                      _buildInput(
+                        label: 'Nama Bank / E-Wallet',
+                        hint: 'BCA / BRI / DANA / OVO',
+                        controller: _bankNameController,
+                        icon: Icons.account_balance_outlined,
+                        validator: (v) => v == null || v.trim().isEmpty
+                            ? 'Nama bank wajib diisi'
+                            : null,
+                      ),
+                      const SizedBox(height: 19),
+                      _buildInput(
+                        label: 'Nomor Rekening / Akun',
+                        hint: '1234567890',
+                        controller: _bankNumberController,
+                        icon: Icons.numbers_rounded,
+                        keyboardType: TextInputType.number,
+                        validator: (v) => v == null || v.trim().isEmpty
+                            ? 'Nomor rekening wajib diisi'
+                            : null,
+                      ),
+                      const SizedBox(height: 19),
+                      _buildInput(
+                        label: 'Atas Nama',
+                        hint: 'Nama pemilik rekening',
+                        controller: _bankHolderController,
+                        icon: Icons.badge_outlined,
+                        validator: (v) => v == null || v.trim().isEmpty
+                            ? 'Nama pemilik wajib diisi'
+                            : null,
+                      ),
+                    ],
 
                     const SizedBox(height: 19),
 
