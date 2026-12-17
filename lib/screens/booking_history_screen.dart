@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../core/api_exception.dart';
+import '../repositories/koskuy_repository.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 
@@ -17,9 +19,14 @@ class BookingHistoryScreen extends StatefulWidget {
 
 class _BookingHistoryScreenState extends State<BookingHistoryScreen>
     with SingleTickerProviderStateMixin {
+  final _repo = KosKuyRepository();
+
   late TabController _tabController;
-  late Future<List<dynamic>> _bookingsFuture;
+  late Future<Fetched<List<dynamic>>> _bookingsFuture;
   late Future<List<dynamic>> _purchasesFuture;
+
+  List<BookingDraft> _pendingDrafts = [];
+  bool _isSyncing = false;
 
   final Set<int> _cancelingBookings = {};
   final Set<int> _cancelingPurchases = {};
@@ -32,8 +39,9 @@ class _BookingHistoryScreenState extends State<BookingHistoryScreen>
       vsync: this,
       initialIndex: widget.initialTab.clamp(0, 1),
     );
-    _bookingsFuture = ApiService.getMyBookings();
+    _bookingsFuture = _repo.getMyBookings();
     _purchasesFuture = ApiService.getMyPurchases();
+    _loadPendingDrafts();
   }
 
   @override
@@ -42,18 +50,76 @@ class _BookingHistoryScreenState extends State<BookingHistoryScreen>
     super.dispose();
   }
 
+  Future<void> _loadPendingDrafts() async {
+    final drafts = await _repo.pendingBookings();
+    if (!mounted) return;
+    setState(() {
+      _pendingDrafts = drafts;
+    });
+  }
+
+  Future<void> _syncNow() async {
+    if (_isSyncing) return;
+    setState(() => _isSyncing = true);
+
+    try {
+      final report = await _repo.syncPending();
+      await _loadPendingDrafts();
+
+      if (!mounted) return;
+
+      if (report.offline) {
+        _showSnack(
+          'Perangkat masih offline. Sinkronisasi akan dilanjutkan saat koneksi tersedia.',
+          isError: true,
+        );
+      } else if (report.sent > 0 && report.failed == 0) {
+        _showSnack(
+          '${report.sent} pengajuan booking berhasil disinkronkan ke server.',
+          isError: false,
+        );
+        _refreshBookings();
+      } else if (report.sent > 0 && report.failed > 0) {
+        _showSnack(
+          '${report.sent} berhasil disinkronkan, ${report.failed} perlu diperiksa.',
+          isError: true,
+        );
+        _refreshBookings();
+      } else if (report.failed > 0) {
+        _showSnack(
+          'Ada ${report.failed} antrean yang ditolak server. Periksa pesan galat pada kartu antrean.',
+          isError: true,
+        );
+      }
+    } on UnauthorizedException catch (e) {
+      _showSnack(e.message, isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _isSyncing = false);
+      }
+    }
+  }
+
+  Future<void> _deleteDraft(String clientRef) async {
+    await _repo.removeDraft(clientRef);
+    await _loadPendingDrafts();
+    _showSnack('Antrean offline dihapus.', isError: false);
+  }
+
   void _refreshAll() {
     if (!mounted) return;
     setState(() {
-      _bookingsFuture = ApiService.getMyBookings();
+      _bookingsFuture = _repo.getMyBookings();
       _purchasesFuture = ApiService.getMyPurchases();
     });
+    _loadPendingDrafts();
   }
 
   Future<void> _refreshBookings() async {
     if (!mounted) return;
-    final future = ApiService.getMyBookings();
+    final future = _repo.getMyBookings();
     setState(() => _bookingsFuture = future);
+    await _loadPendingDrafts();
     try {
       await future;
     } catch (_) {}
@@ -66,6 +132,14 @@ class _BookingHistoryScreenState extends State<BookingHistoryScreen>
     try {
       await future;
     } catch (_) {}
+  }
+
+  String _formatJam(DateTime? dt) {
+    if (dt == null) return '-';
+    final local = dt.toLocal();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
   }
 
   String _formatPrice(dynamic rawPrice) {
@@ -271,6 +345,172 @@ class _BookingHistoryScreenState extends State<BookingHistoryScreen>
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildOfflineBanner(DateTime? savedAt) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.amber.shade100,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.amber.shade400),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.cloud_off_rounded, color: Colors.orange, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Mode offline: menampilkan riwayat tersimpan pukul ${_formatJam(savedAt)}',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF78350F),
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: _refreshBookings,
+            child: const Text(
+              'Muat Ulang',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPendingQueueSection() {
+    if (_pendingDrafts.isEmpty) return const SizedBox.shrink();
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFF59E0B)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.sync_problem_rounded,
+                color: Color(0xFFD97706),
+                size: 20,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Antrean Offline (${_pendingDrafts.length} menunggu sinkron)',
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF92400E),
+                  ),
+                ),
+              ),
+              ElevatedButton.icon(
+                onPressed: _isSyncing ? null : _syncNow,
+                icon: _isSyncing
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.sync_rounded, size: 16),
+                label: Text(
+                  _isSyncing ? 'Mengirim...' : 'Sinkronkan',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFD97706),
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  shape: const StadiumBorder(),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ..._pendingDrafts.map((draft) {
+            return Container(
+              margin: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFFDE68A)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          draft.kosTitle,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: KosKuyColors.ink900,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Tanggal: ${draft.bookingDate}',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: KosKuyColors.ink600,
+                          ),
+                        ),
+                        if (draft.lastError != null) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            'Gagal: ${draft.lastError}',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFFE11D48),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Hapus dari antrean',
+                    icon: const Icon(
+                      Icons.delete_outline_rounded,
+                      size: 18,
+                      color: KosKuyColors.ink500,
+                    ),
+                    onPressed: _isSyncing
+                        ? null
+                        : () => _deleteDraft(draft.clientRef),
+                  ),
+                ],
+              ),
+            );
+          }),
+        ],
       ),
     );
   }
@@ -730,37 +970,54 @@ class _BookingHistoryScreenState extends State<BookingHistoryScreen>
   }
 
   Widget _buildBookingsTab() {
-    return RefreshIndicator(
-      color: KosKuyColors.brand600,
-      onRefresh: _refreshBookings,
-      child: FutureBuilder<List<dynamic>>(
-        future: _bookingsFuture,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(
-              child: CircularProgressIndicator(color: KosKuyColors.brand600),
-            );
-          }
-          if (snapshot.hasError) {
-            return _buildErrorState(snapshot.error!, _refreshBookings);
-          }
-          final bookings = snapshot.data ?? [];
-          if (bookings.isEmpty) {
-            return _buildEmptyState(
-              icon: Icons.event_busy_outlined,
-              title: 'Belum Ada Booking Kos',
-              subtitle:
-                  'Booking kamar kos yang kamu ajukan akan muncul di tab ini.',
-            );
-          }
-          return ListView.builder(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(16),
-            itemCount: bookings.length,
-            itemBuilder: (context, index) => _buildBookingCard(bookings[index]),
-          );
-        },
-      ),
+    return Column(
+      children: [
+        _buildPendingQueueSection(),
+        Expanded(
+          child: RefreshIndicator(
+            color: KosKuyColors.brand600,
+            onRefresh: _refreshBookings,
+            child: FutureBuilder<Fetched<List<dynamic>>>(
+              future: _bookingsFuture,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(
+                    child:
+                        CircularProgressIndicator(color: KosKuyColors.brand600),
+                  );
+                }
+                if (snapshot.hasError) {
+                  return _buildErrorState(snapshot.error!, _refreshBookings);
+                }
+                final fetched = snapshot.data!;
+                final bookings = fetched.data;
+                return Column(
+                  children: [
+                    if (fetched.fromCache)
+                      _buildOfflineBanner(fetched.savedAt),
+                    Expanded(
+                      child: bookings.isEmpty
+                          ? _buildEmptyState(
+                              icon: Icons.event_busy_outlined,
+                              title: 'Belum Ada Booking Kos',
+                              subtitle:
+                                  'Booking kamar kos yang kamu ajukan akan muncul di tab ini.',
+                            )
+                          : ListView.builder(
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              padding: const EdgeInsets.all(16),
+                              itemCount: bookings.length,
+                              itemBuilder: (context, index) =>
+                                  _buildBookingCard(bookings[index]),
+                            ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ],
     );
   }
 

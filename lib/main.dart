@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:koskuy_mobile/repositories/koskuy_repository.dart';
 import 'package:koskuy_mobile/screens/chat_screen.dart';
 import 'package:koskuy_mobile/screens/create_kos_screen.dart';
 import 'package:koskuy_mobile/screens/home_screen.dart';
@@ -16,7 +17,28 @@ import 'package:koskuy_mobile/services/api_service.dart';
 import 'package:koskuy_mobile/services/auth_service.dart';
 import 'package:koskuy_mobile/theme/app_theme.dart';
 
+final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
+final GlobalKey<ScaffoldMessengerState> rootMessengerKey =
+    GlobalKey<ScaffoldMessengerState>();
+
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  // Tangani HTTP 401 (sesi tidak valid / token kedaluwarsa) secara global
+  ApiService.onUnauthorized = () {
+    rootMessengerKey.currentState?.showSnackBar(
+      SnackBar(
+        content: const Text('Sesi tidak valid, silakan login kembali.'),
+        backgroundColor: Colors.red.shade700,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+    rootNavigatorKey.currentState?.pushNamedAndRemoveUntil(
+      '/login',
+      (route) => false,
+    );
+  };
+
   runApp(const MyApp());
 }
 
@@ -27,6 +49,8 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'KosKuy',
+      navigatorKey: rootNavigatorKey,
+      scaffoldMessengerKey: rootMessengerKey,
       debugShowCheckedModeBanner: false,
       theme: KosKuyTheme.light,
       initialRoute: '/',
@@ -112,6 +136,24 @@ class _MainScreenState extends State<MainScreen> {
     super.initState();
     _selectedIndex = widget.initialIndex;
     _loadRole();
+    _autoSyncOfflineQueue();
+  }
+
+  Future<void> _autoSyncOfflineQueue() async {
+    try {
+      final report = await KosKuyRepository().syncPending();
+      if (report.sent > 0 && mounted) {
+        rootMessengerKey.currentState?.showSnackBar(
+          SnackBar(
+            content: Text(
+              '${report.sent} pengajuan booking offline berhasil disinkronkan.',
+            ),
+            backgroundColor: KosKuyColors.accent600,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadRole() async {

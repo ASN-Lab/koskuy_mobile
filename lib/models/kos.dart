@@ -1,4 +1,3 @@
-
 class Kos {
   final int id;
   final String title;
@@ -39,16 +38,14 @@ class Kos {
       longitude: _toDouble(json['longitude']),
       address: json['address']?.toString() ?? '',
       isAvailable: _toBool(json['is_available'], true),
-
       owner: json['owner'] is Map
           ? Owner.fromJson(
               Map<String, dynamic>.from(json['owner']),
             )
           : null,
-
       images: json['images'] is List
           ? (json['images'] as List)
-              .whereType<Map>()
+              .whereType()
               .map(
                 (e) => KosImage.fromJson(
                   Map<String, dynamic>.from(e),
@@ -56,10 +53,9 @@ class Kos {
               )
               .toList()
           : [],
-
       facilities: json['facilities'] is List
           ? (json['facilities'] as List)
-              .whereType<Map>()
+              .whereType()
               .map(
                 (e) => KosFacility.fromJson(
                   Map<String, dynamic>.from(e),
@@ -69,6 +65,21 @@ class Kos {
           : [],
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'description': description,
+        'price_per_month': pricePerMonth,
+        'gender_type': genderType,
+        'latitude': latitude,
+        'longitude': longitude,
+        'address': address,
+        'is_available': isAvailable,
+        'owner': owner?.toJson(),
+        'images': images.map((e) => e.toJson()).toList(),
+        'facilities': facilities.map((e) => e.toJson()).toList(),
+      };
 
   static int _toInt(dynamic value) {
     if (value == null) return 0;
@@ -120,6 +131,13 @@ class Owner {
       phone: json['phone']?.toString(),
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'email': email,
+        'phone': phone,
+      };
 }
 
 class KosImage {
@@ -142,6 +160,12 @@ class KosImage {
       url: json['url']?.toString(),
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'image_path': imagePath,
+        'url': url,
+      };
 }
 
 class KosFacility {
@@ -161,4 +185,9 @@ class KosFacility {
       facilityName: json['facility_name']?.toString() ?? '',
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'facility_name': facilityName,
+      };
 }

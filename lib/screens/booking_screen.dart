@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:koskuy_mobile/services/api_service.dart';
+import 'package:koskuy_mobile/core/api_exception.dart';
+import 'package:koskuy_mobile/repositories/koskuy_repository.dart';
 import 'package:koskuy_mobile/theme/app_theme.dart';
 
 class BookingScreen extends StatefulWidget {
@@ -24,8 +25,10 @@ class _BookingScreenState extends State<BookingScreen> {
   final _formKey = GlobalKey<FormState>();
   final _dateController = TextEditingController();
   final _notesController = TextEditingController();
+  final _repo = KosKuyRepository();
 
   bool _isLoading = false;
+  Map<String, String> _fieldErrors = {};
 
   final List<String> _quickNotes = const [
     'Rencana mulai menempati kamar di tanggal ini',
@@ -62,6 +65,7 @@ class _BookingScreenState extends State<BookingScreen> {
 
     if (selectedDate != null && mounted) {
       setState(() {
+        _fieldErrors.remove('booking_date');
         _dateController.text =
             '${selectedDate.year}-'
             '${selectedDate.month.toString().padLeft(2, '0')}-'
@@ -73,6 +77,10 @@ class _BookingScreenState extends State<BookingScreen> {
   Future<void> _submitBooking() async {
     FocusScope.of(context).unfocus();
 
+    setState(() {
+      _fieldErrors = {};
+    });
+
     if (!_formKey.currentState!.validate()) {
       return;
     }
@@ -81,29 +89,47 @@ class _BookingScreenState extends State<BookingScreen> {
       _isLoading = true;
     });
 
+    final notesText = _notesController.text.trim();
+    final draft = BookingDraft(
+      kosId: widget.kosId,
+      kosTitle: widget.kosTitle ?? 'Kos #${widget.kosId}',
+      bookingDate: _dateController.text,
+      notes: notesText.isEmpty ? null : notesText,
+    );
+
     try {
-      await ApiService.bookKos(
-        widget.kosId,
-        _dateController.text,
-        _notesController.text.trim(),
-      );
+      final outcome = await _repo.submitBooking(draft);
 
       if (!mounted) return;
 
+      final (String message, Color bgColor, IconData icon) = switch (outcome) {
+        SubmitOutcome.created => (
+            'Booking berhasil dikirim. Menunggu konfirmasi pemilik kos.',
+            const Color(0xFF16A34A),
+            Icons.check_circle_rounded,
+          ),
+        SubmitOutcome.alreadyRecorded => (
+            'Pengajuan booking sudah tercatat sebelumnya.',
+            const Color(0xFF16A34A),
+            Icons.check_circle_rounded,
+          ),
+        SubmitOutcome.queued => (
+            'Sedang offline: pengajuan disimpan ke antrean dan akan disinkronkan saat online.',
+            Colors.orange.shade800,
+            Icons.cloud_off_rounded,
+          ),
+      };
+
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: const Row(
+          content: Row(
             children: [
-              Icon(Icons.check_circle_rounded, color: Colors.white),
-              SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Booking berhasil dikirim. Menunggu konfirmasi pemilik kos.',
-                ),
-              ),
+              Icon(icon, color: Colors.white),
+              const SizedBox(width: 10),
+              Expanded(child: Text(message)),
             ],
           ),
-          backgroundColor: const Color(0xFF16A34A),
+          backgroundColor: bgColor,
           behavior: SnackBarBehavior.floating,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(10),
@@ -112,6 +138,50 @@ class _BookingScreenState extends State<BookingScreen> {
       );
 
       Navigator.pop(context, true);
+    } on ValidationException catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        _fieldErrors = e.errors.map(
+          (key, values) => MapEntry(key, values.first),
+        );
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              const Icon(Icons.error_outline_rounded, color: Colors.white),
+              const SizedBox(width: 10),
+              Expanded(child: Text(e.message)),
+            ],
+          ),
+          backgroundColor: Colors.red.shade700,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+        ),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              const Icon(Icons.error_outline_rounded, color: Colors.white),
+              const SizedBox(width: 10),
+              Expanded(child: Text(e.message)),
+            ],
+          ),
+          backgroundColor: Colors.red.shade700,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+        ),
+      );
     } catch (e) {
       if (!mounted) return;
 
@@ -146,9 +216,11 @@ class _BookingScreenState extends State<BookingScreen> {
     required String hint,
     Widget? prefixIcon,
     Widget? suffixIcon,
+    String? errorText,
   }) {
     return InputDecoration(
       hintText: hint,
+      errorText: errorText,
       hintStyle: const TextStyle(
         color: KosKuyColors.ink400,
         fontSize: 14,
@@ -411,6 +483,7 @@ class _BookingScreenState extends State<BookingScreen> {
                   },
                   decoration: _inputDecoration(
                     hint: 'Pilih tanggal booking (YYYY-MM-DD)',
+                    errorText: _fieldErrors['booking_date'],
                     prefixIcon: const Icon(
                       Icons.calendar_today_rounded,
                       color: KosKuyColors.brand600,
@@ -445,6 +518,7 @@ class _BookingScreenState extends State<BookingScreen> {
                           ? null
                           : () {
                               setState(() {
+                                _fieldErrors.remove('notes');
                                 _notesController.text = note;
                               });
                             },
@@ -458,8 +532,14 @@ class _BookingScreenState extends State<BookingScreen> {
                   maxLines: 4,
                   maxLength: 500,
                   textCapitalization: TextCapitalization.sentences,
+                  onChanged: (_) {
+                    if (_fieldErrors.containsKey('notes')) {
+                      setState(() => _fieldErrors.remove('notes'));
+                    }
+                  },
                   decoration: _inputDecoration(
                     hint: 'Masukkan catatan untuk pemilik kos jika ada...',
+                    errorText: _fieldErrors['notes'],
                     prefixIcon: const Padding(
                       padding: EdgeInsets.only(bottom: 65),
                       child: Icon(
